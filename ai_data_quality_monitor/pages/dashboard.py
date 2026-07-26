@@ -56,21 +56,25 @@ def dashboard_page() -> rx.Component:
             rx.upload(
                 rx.vstack(
                     rx.icon("upload", size=24),
-                    rx.text("Drop a CSV here, or click to choose one"),
+                    rx.text("Drop one or more CSVs here, or click to choose"),
                     align="center",
                     spacing="2",
                     padding="2em",
                 ),
                 accept={"text/csv": [".csv"]},
-                max_files=1,
+                max_files=10,
+                multiple=True,
                 # Fires immediately with the dropped file(s) -- no separate
-                # submit button needed for a single-file, auto-process flow.
+                # submit button needed for an auto-process flow. Each file in
+                # the batch is processed and reported independently in
+                # UploadState.handle_upload, so one bad file doesn't block
+                # the rest.
                 on_drop=UploadState.handle_upload,
                 border="2px dashed var(--gray-8)",
                 border_radius="12px",
                 width="100%",
             ),
-            rx.cond(UploadState.uploading, rx.text("Processing... this can take a few seconds.")),
+            rx.cond(UploadState.uploading, rx.text("Processing... this can take a few seconds per file.")),
             rx.cond(UploadState.error != "", rx.text(UploadState.error, color="red")),
             _runs_table(),
             spacing="5",

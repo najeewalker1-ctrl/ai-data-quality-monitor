@@ -44,10 +44,12 @@ class UploadState(AppAuthState):
     uploading: bool = False
     error: str = ""
 
-    @rx.var(cache=True)
+    @rx.var(cache=False)
     def runs(self) -> list[dict[str, Any]]:
-        """Recomputes reactively whenever `tokeninfo` changes (e.g. right after
-        login), rather than requiring a manual re-fetch on the same route."""
+        """Uncached (not `cache=True`) so it re-reads the database on every
+        render -- e.g. right after login, or right after a batch upload
+        completes, neither of which change any var this computation would
+        otherwise be keyed on."""
         if not self.token_is_valid:
             return []
         owner_id = self.tokeninfo.get("sub", "")
@@ -69,29 +71,20 @@ class UploadState(AppAuthState):
             for run, dataset in rows
         ]
 
-    @rx.event
-    async def handle_upload(self, files: list[rx.UploadFile]):
-        if not self.token_is_valid or not files:
-            return
-
-        self.ensure_user()
-        owner_id = self.tokeninfo.get("sub", "")
-        uploaded = files[0]
+    def _process_one_file(self, owner_id: str, uploaded: rx.UploadFile) -> str:
+        """Runs the full pipeline for a single file. Returns the new run_id.
+        Raises on any failure -- the caller records it against this filename
+        and moves on to the next file rather than aborting the whole batch."""
         filename = uploaded.name or "upload.csv"
 
         raw_bytes = uploaded.file.read()
         if len(raw_bytes) > MAX_UPLOAD_BYTES:
-            self.error = "File too large (max 15MB)."
-            return
+            raise ValueError("File too large (max 15MB).")
 
         try:
             df = pd.read_csv(io.BytesIO(raw_bytes))
         except Exception as exc:
-            self.error = f"Could not parse this file as CSV: {exc}"
-            return
-
-        self.uploading = True
-        self.error = ""
+            raise ValueError(f"Could not parse as CSV: {exc}") from exc
 
         dataset_id = str(uuid.uuid4())
         run_id = str(uuid.uuid4())
@@ -142,5 +135,37 @@ class UploadState(AppAuthState):
             session.add(run)
             session.commit()
 
+        return run_id
+
+    @rx.event
+    async def handle_upload(self, files: list[rx.UploadFile]):
+        if not self.token_is_valid or not files:
+            return
+
+        self.ensure_user()
+        owner_id = self.tokeninfo.get("sub", "")
+
+        self.uploading = True
+        self.error = ""
+        yield
+
+        run_ids: list[str] = []
+        failures: list[str] = []
+
+        for uploaded in files:
+            filename = uploaded.name or "upload.csv"
+            try:
+                run_ids.append(self._process_one_file(owner_id, uploaded))
+            except Exception as exc:
+                # Any failure here (bad CSV, DB hiccup, Claude call error) is
+                # caught per-file so one bad file in a batch doesn't silently
+                # swallow the rest, and is always surfaced to the UI rather
+                # than failing the event handler with nothing shown.
+                failures.append(f"{filename}: {exc}")
+
         self.uploading = False
-        return rx.redirect(f"/results/{run_id}")
+        if failures:
+            self.error = "; ".join(failures)
+
+        if len(run_ids) == 1 and not failures:
+            yield rx.redirect(f"/results/{run_ids[0]}")
