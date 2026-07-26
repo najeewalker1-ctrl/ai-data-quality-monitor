@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: ai_data_quality_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/ai_data_quality_ci
+      GOOGLE_CLIENT_ID: ci-placeholder.apps.googleusercontent.com
+      GOOGLE_CLIENT_SECRET: ci-placeholder
+      GOOGLE_REDIRECT_URI: http://localhost:3000
+      ANTHROPIC_API_KEY: ci-placeholder
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - run: pip install -r requirements.txt ruff pytest
+
+      - run: ruff check .
+
+      # Pure fixtures against quality/checks.py and quality/pca.py -- no
+      # database, no Voyage/Anthropic key needed.
+      - name: Unit test the pure data-quality and PCA/anomaly-scoring logic
+        run: pytest -q
+
+      - name: Apply Alembic migrations
+        run: reflex db migrate
+
+      - name: Compile the app
+        run: reflex export --frontend-only --no-zip
+
+      # In `--env prod`, frontend and backend must share one port (single-port
+      # mode) -- a separate --frontend-port errors out with "In production,
+      # frontend and backend must run on the same port."
+      - name: Smoke test the app boots and serves pages
+        run: |
+          reflex run --env prod --backend-port 3000 &
+          npx --yes wait-on http://localhost:3000 --timeout 60000
+          curl -sf -o /dev/null -w "%{http_code}" http://localhost:3000 | grep -q "200"
+          curl -sf -o /dev/null -w "%{http_code}" http://localhost:3000/dashboard/ | grep -q "200"
+          # Dynamic routes (e.g. /results/[run_id]) are correctly served as a
+          # 404-tagged SPA fallback shell in static export mode -- the same
+          # pattern as GitHub Pages' 404.html trick. A real browser's client
+          # router still renders the page correctly; curl's status code
+          # doesn't reflect that, so it isn't asserted here.

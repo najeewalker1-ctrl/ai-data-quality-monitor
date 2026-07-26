@@ -1,0 +1,9 @@
+[tool.ruff]
+line-length = 120
+exclude = ["alembic", ".web", ".venv"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP"]
+
+[tool.pytest.ini_options]
+testpaths = ["ai_data_quality_monitor"]
